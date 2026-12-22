@@ -59,7 +59,7 @@ public class NonBlockingConnectionHandler<T> implements ConnectionHandler<T> {
         } else {
             releaseBuffer(buf);
             close();
-            return null;
+            return protocol::connectionLost;
         }
 
     }
@@ -88,7 +88,10 @@ public class NonBlockingConnectionHandler<T> implements ConnectionHandler<T> {
                 }
             } catch (IOException ex) {
                 ex.printStackTrace();
+                writeQueue.clear();
                 close();
+                reactor.submit(this, protocol::connectionLost);
+                return;
             }
         }
 
@@ -96,6 +99,11 @@ public class NonBlockingConnectionHandler<T> implements ConnectionHandler<T> {
             if (protocol.shouldTerminate()) close();
             else reactor.updateInterestedOps(chan, SelectionKey.OP_READ);
         }
+    }
+
+    /** Wakes the selector so it flushes what is queued and then closes the channel. */
+    void closeWhenFlushed() {
+        reactor.updateInterestedOps(chan, SelectionKey.OP_READ | SelectionKey.OP_WRITE);
     }
 
     private static ByteBuffer leaseBuffer() {

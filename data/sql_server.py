@@ -57,15 +57,16 @@ def init_database():
 
 
 def execute_sql_command(sql_command: str) -> str:
+    conn = sqlite3.connect(DB_FILE)
     try:
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        c.execute(sql_command)
+        conn.execute(sql_command)
         conn.commit()
-        conn.close()
-        return "SUCCESS" 
+        return "SUCCESS"
     except Exception as e:
+        conn.rollback()
         return f"ERROR: {e}"
+    finally:
+        conn.close()
 
 
 def execute_sql_query(sql_query: str) -> str:

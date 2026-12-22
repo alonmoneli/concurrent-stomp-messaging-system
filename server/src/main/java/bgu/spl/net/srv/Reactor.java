@@ -82,16 +82,25 @@ public class Reactor<T> implements Server<T> {
 
     /*package*/ void updateInterestedOps(SocketChannel chan, int ops) {
         final SelectionKey key = chan.keyFor(selector);
+        if (key == null || !key.isValid()) {
+            return; // the client is already gone
+        }
         if (Thread.currentThread() == selectorThread) {
             key.interestOps(ops);
         } else {
             selectorTasks.add(() -> {
-                key.interestOps(ops);
+                if (key.isValid()) {
+                    key.interestOps(ops);
+                }
             });
             selector.wakeup();
         }
     }
 
+
+    /*package*/ void submit(NonBlockingConnectionHandler<T> handler, Runnable task) {
+        pool.submit(handler, task);
+    }
 
     private void handleAccept(ServerSocketChannel serverChan, Selector selector) throws IOException {
         SocketChannel clientChan = serverChan.accept();

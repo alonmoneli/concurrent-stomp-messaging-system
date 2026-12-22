@@ -33,6 +33,7 @@ public class ConnectionsImpl<T> implements Connections<T> {
         ConnectionHandler<T> handler = handlers.remove(connectionId);
         if (handler != null) {
             if (handler instanceof NonBlockingConnectionHandler) {
+                ((NonBlockingConnectionHandler<T>) handler).closeWhenFlushed();
                 return;
             }
             try {

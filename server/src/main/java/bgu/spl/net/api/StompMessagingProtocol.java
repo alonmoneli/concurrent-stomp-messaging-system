@@ -14,4 +14,7 @@ public interface StompMessagingProtocol<T>  {
      * @return true if the connection should be terminated
      */
     boolean shouldTerminate();
+
+	/** Called when the socket is gone, with or without a DISCONNECT frame. Must be safe to call twice. */
+    default void connectionLost() {}
 }

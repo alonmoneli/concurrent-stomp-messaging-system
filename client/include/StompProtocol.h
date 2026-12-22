@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <map>
+#include <atomic>
 #include <mutex>
 #include <condition_variable>
 
@@ -13,11 +14,11 @@ private:
     std::string username;
     std::map<std::string, int> activeSubscriptions; 
     std::map<std::string, std::map<std::string, std::vector<Event>>> gameEvents;
-    bool shouldTerminate_ = false;
-    bool isConnected_ = false;
+    std::atomic<bool> shouldTerminate_{false};
+    std::atomic<bool> isConnected_{false};
     int subscriptionIdCounter = 0;
     int receiptIdCounter = 0;
-    int expectedLogoutId = -1; 
+    std::atomic<int> expectedLogoutId{-1};
     bool isLogoutProcessed = false; 
     std::mutex protocolMutex;
     std::mutex logoutMutex; 
@@ -33,7 +34,13 @@ public:
     bool shouldTerminate() const { return shouldTerminate_; }
     void setShouldTerminate(bool val) { shouldTerminate_ = val; }
     bool isConnected() const { return isConnected_; }  
-    void notifyAll() { loginCv.notify_all(); logoutCv.notify_all(); } 
+    void notifyAll() {
+        // Take each mutex once, so a waiter cannot miss the wake-up between its check and its wait.
+        { std::lock_guard<std::mutex> lock(protocolMutex); }
+        { std::lock_guard<std::mutex> lock(logoutMutex); }
+        loginCv.notify_all();
+        logoutCv.notify_all();
+    }
     void handleLogin(const std::vector<std::string>& args, ConnectionHandler& handler);
     void handleJoin(const std::vector<std::string>& args, ConnectionHandler& handler);
     void handleExit(const std::vector<std::string>& args, ConnectionHandler& handler);

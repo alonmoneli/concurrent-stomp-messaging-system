@@ -135,8 +135,7 @@ public class Database {
 			// Log logout in SQL
 			String sql = String.format(
 				"UPDATE login_history SET logout_time=datetime('now') " +
-				"WHERE username='%s' AND logout_time IS NULL " +
-				"ORDER BY login_time DESC LIMIT 1",
+				"WHERE id=(SELECT MAX(id) FROM login_history WHERE username='%s' AND logout_time IS NULL)",
 				escapeSql(user.name)
 			);
 			executeSQL(sql);

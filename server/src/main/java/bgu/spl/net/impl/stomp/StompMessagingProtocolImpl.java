@@ -4,17 +4,18 @@ import bgu.spl.net.impl.data.Database;
 import bgu.spl.net.impl.data.LoginStatus;
 import bgu.spl.net.srv.Connections;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class StompMessagingProtocolImpl implements StompMessagingProtocol<String> {
     private static final AtomicInteger MESSAGE_ID = new AtomicInteger(1);
-    private static final ConcurrentMap<String, ConcurrentMap<Integer, String>> DESTINATIONS = new ConcurrentHashMap<>();
+    private static final ConcurrentMap<String, ConcurrentMap<Integer, Set<String>>> DESTINATIONS = new ConcurrentHashMap<>();
     private final Database database = Database.getInstance();
     private Connections<String> connections;
     private int connectionID;
-    private boolean shouldTerminate;
+    private volatile boolean shouldTerminate;
     private final Map<String, String> subsById = new ConcurrentHashMap<>();
     private boolean loggedIn;
     private String username;
@@ -93,7 +94,9 @@ public class StompMessagingProtocolImpl implements StompMessagingProtocol<String
     }
 
     private void handleSend(Frame frame, String rawMessage) {
-        ensureLoggedIn(frame, rawMessage);
+        if (!ensureLoggedIn(frame, rawMessage)) {
+            return;
+        }
         String destination = frame.headers.get("destination");
         if (destination == null) {
             sendError("missing destination", frame, rawMessage);
@@ -103,20 +106,21 @@ public class StompMessagingProtocolImpl implements StompMessagingProtocol<String
             sendError("User not subscribed to destination", frame, rawMessage);
             return;
         }
-        ConcurrentMap<Integer, String> subscribers = DESTINATIONS.get(destination);
+        ConcurrentMap<Integer, Set<String>> subscribers = DESTINATIONS.get(destination);
         if (subscribers != null) {
-            for (Map.Entry<Integer, String> entry : subscribers.entrySet()) {
-                String subscriptionId = entry.getValue();
-                int subscriberid = entry.getKey();
-                String msg = buildMessageFrame(destination, subscriptionId, frame.body);
-                connections.send(subscriberid, msg);
+            for (Map.Entry<Integer, Set<String>> entry : subscribers.entrySet()) {
+                for (String subscriptionId : entry.getValue()) {
+                    connections.send(entry.getKey(), buildMessageFrame(destination, subscriptionId, frame.body));
+                }
             }
         }
         sendReceiptIfRequested(frame);
     }
 
     private void handleSubscribe(Frame frame, String rawMessage) {
-        ensureLoggedIn(frame, rawMessage);
+        if (!ensureLoggedIn(frame, rawMessage)) {
+            return;
+        }
         String destination = frame.headers.get("destination");
         String id = frame.headers.get("id");
         if (destination == null || id == null) {
@@ -128,12 +132,20 @@ public class StompMessagingProtocolImpl implements StompMessagingProtocol<String
             return;
         }
         subsById.put(id, destination);
-        DESTINATIONS.computeIfAbsent(destination, key -> new ConcurrentHashMap<>()).put(connectionID, id);
+        DESTINATIONS.compute(destination, (key, subscribers) -> {
+            if (subscribers == null) {
+                subscribers = new ConcurrentHashMap<>();
+            }
+            subscribers.computeIfAbsent(connectionID, c -> ConcurrentHashMap.newKeySet()).add(id);
+            return subscribers;
+        });
         sendReceiptIfRequested(frame);
     }
 
     private void handleUnsubscribe(Frame frame, String rawMessage) {
-        ensureLoggedIn(frame, rawMessage);
+        if (!ensureLoggedIn(frame, rawMessage)) {
+            return;
+        }
         String id = frame.headers.get("id");
         if (id == null) {
             sendError("missing id", frame, rawMessage);
@@ -144,14 +156,7 @@ public class StompMessagingProtocolImpl implements StompMessagingProtocol<String
             sendError("unknown subscription id", frame, rawMessage);
             return;
         }
-
-        ConcurrentMap<Integer, String> subscribers = DESTINATIONS.get(destination);
-        if (subscribers != null) {
-            subscribers.remove(connectionID);
-            if (subscribers.isEmpty()) {
-                DESTINATIONS.remove(destination, subscribers);
-            }
-        }
+        removeSubscription(destination, id);
         sendReceiptIfRequested(frame);
     }
 
@@ -160,27 +165,44 @@ public class StompMessagingProtocolImpl implements StompMessagingProtocol<String
         disconnectClient();
     }
 
-    private void ensureLoggedIn(Frame frame, String rawMessage) {
+    private boolean ensureLoggedIn(Frame frame, String rawMessage) {
         if (!loggedIn) {
             sendError("Not logged in", frame, rawMessage);
         }
+        return loggedIn;
+    }
+
+    @Override
+    public void connectionLost() {
+        disconnectClient();
+    }
+
+    private void removeSubscription(String destination, String id) {
+        DESTINATIONS.computeIfPresent(destination, (key, subscribers) -> {
+            Set<String> ids = subscribers.get(connectionID);
+            if (ids != null) {
+                ids.remove(id);
+                if (ids.isEmpty()) {
+                    subscribers.remove(connectionID);
+                }
+            }
+            return subscribers.isEmpty() ? null : subscribers;
+        });
     }
 
     private void disconnectClient() {
         if (loggedIn) {
+            loggedIn = false;
             database.logout(connectionID);
         }
-        for (String destination : subsById.values()) {
-            ConcurrentMap<Integer, String> subscribers = DESTINATIONS.get(destination);
-            if (subscribers != null) {
-                subscribers.remove(connectionID);
-            }
+        for (Map.Entry<String, String> sub : subsById.entrySet()) {
+            removeSubscription(sub.getValue(), sub.getKey());
         }
         subsById.clear();
+        shouldTerminate = true; // before disconnect(): the selector thread reads it
         if (connections != null) {
             connections.disconnect(connectionID);
         }
-        shouldTerminate = true;
     }
 
     private boolean isSubscribedTo(String destination) {

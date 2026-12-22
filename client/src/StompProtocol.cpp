@@ -104,10 +104,10 @@ void StompProtocol::handleLogin(const std::vector<std::string>& args, Connection
     frame += "passcode:" + password + "\n";
     frame += "\n";  
     
-    handler.sendFrameAscii(frame, '\0'); 
-    
+    isConnected_ = false; // before sending: the reply may arrive immediately
+    handler.sendFrameAscii(frame, '\0');
+
     std::unique_lock<std::mutex> lock(protocolMutex);
-    isConnected_ = false;   
     loginCv.wait(lock, [this]{ return isConnected_ || shouldTerminate_; });
     
     if (!isConnected_) {
@@ -254,7 +254,7 @@ void StompProtocol::handleLogout(ConnectionHandler& handler){
     frame += "receipt:" + std::to_string(receiptId) + "\n\n";  
     handler.sendFrameAscii(frame, '\0');
     std::cout << "Sending logout request (ID: " << receiptId << ")..." << std::endl;
-    logoutCv.wait(lock, [this]{ return isLogoutProcessed; });
+    logoutCv.wait(lock, [this]{ return isLogoutProcessed || shouldTerminate_; });
     shouldTerminate_ = true;
     isConnected_ = false;
     std::cout << "Logout Successful. Press Enter to exit." << std::endl;
@@ -281,7 +281,7 @@ void StompProtocol::processServerFrame(std::string frame) {
 void StompProtocol::handleConnected(std::string frame) {
     std::cout << "Login successful" << std::endl;
     isConnected_ = true;
-    loginCv.notify_all();
+    notifyAll();
 }
 
 void StompProtocol::handleMessage(std::string frame) {
@@ -333,6 +333,5 @@ void StompProtocol::handleError(std::string frame) {
     std::cout << frame << std::endl;
     isConnected_ = false;
     shouldTerminate_ = true;
-    loginCv.notify_all();  
-    logoutCv.notify_all();   
+    notifyAll();
 }
